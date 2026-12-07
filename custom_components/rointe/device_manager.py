@@ -85,6 +85,7 @@ class RointeDeviceManager:
         self.auth_token_expire_date: datetime | None = None
 
         self.rointe_devices: dict[str, RointeDevice] = {}
+        self._failing_devices: set[str] = set()
 
     def _fail_all_devices(self):
         """Set all devices as unavailable."""
@@ -174,13 +175,6 @@ class RointeDeviceManager:
             base_data_response: ApiResponse = device_futures[0].result()
             energy_data_response: ApiResponse = device_futures[1].result()
 
-            if not base_data_response.success:
-                LOGGER.warning(
-                    "Failed getting device status for %s. Error: %s",
-                    device_id,
-                    base_data_response.error_message,
-                )
-
             new_device = await self._process_api_data(
                 base_data_response, device_id, energy_data_response, firmware_map
             )
@@ -204,8 +198,13 @@ class RointeDeviceManager:
 
         if base_data_response.success:
             base_data = base_data_response.data
+            self._failing_devices.discard(device_id)
         else:
-            LOGGER.warning(
+            # Log once per outage; a device the account cannot read would
+            # otherwise warn on every refresh.
+            log = LOGGER.debug if device_id in self._failing_devices else LOGGER.warning
+            self._failing_devices.add(device_id)
+            log(
                 "Failed getting device status for %s. Error: %s",
                 device_id,
                 base_data_response.error_message,
