@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Optional
 
 from .utils import get_product_by_type_version
@@ -119,6 +119,9 @@ class RointeDevice:
     charging: bool
     charge_percentage: int
 
+    # Zone the device evaluates its schedule in, None if unknown
+    time_zone: tzinfo | None
+
     # Raw data storage for debugging and flexibility
     _data: dict
 
@@ -128,6 +131,7 @@ class RointeDevice:
         device_info: dict,
         energy_data: EnergyConsumptionData,
         latest_fw: str | None,
+        time_zone: tzinfo | None = None,
     ) -> None:
         """Initialize the device from the rointe's json blob."""
         self.id = device_id
@@ -135,18 +139,20 @@ class RointeDevice:
         self.product_version = str.lower(device_info["data"]["product_version"])
         self.serialnumber = device_info["serialnumber"]
         self._data = device_info.get("data", {})
-        self.update_data(device_info, energy_data, latest_fw)
+        self.update_data(device_info, energy_data, latest_fw, time_zone)
 
     def update_data(
         self,
         device_info: dict,
         energy_data: EnergyConsumptionData,
         latest_fw: str | None,
+        time_zone: tzinfo | None = None,
     ) -> None:
         """Update the device data from a Json object."""
 
         data = device_info["data"]
         self._data = data  # Keep raw data for debugging
+        self.time_zone = time_zone
         firmware_data = device_info.get("firmware")
 
         self.name = data.get("name", "")
@@ -292,7 +298,8 @@ class RointeDevice:
         Returns C for Comfort, E for Eco, O for no-schedule.
         Handles both list format (legacy) and dict format (Nexa API).
         """
-        day_time = utils.now()
+        # The schedule is in the device's local time; fall back to UTC.
+        day_time = utils.now(self.time_zone)
         day_of_week = day_time.weekday()  # 0 is Monday
         hour_index = day_time.hour
 
