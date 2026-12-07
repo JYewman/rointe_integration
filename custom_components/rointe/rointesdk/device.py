@@ -137,6 +137,10 @@ class RointeDevice:
         self._data = device_info.get("data", {})
         self.update_data(device_info, energy_data, latest_fw)
 
+    def reports(self, field: str) -> bool:
+        """Return True if the device's data includes the given field."""
+        return field in self._data
+
     def update_data(
         self,
         device_info: dict,
