@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+)
 
 from .const import DOMAIN
 from .coordinator import RointeDataUpdateCoordinator
+from .rointesdk.device import RointeDevice
+from .rointesdk.rointe_api import ApiResponse
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +58,48 @@ SERVICE_SET_SCHEDULE_SCHEMA = vol.Schema(
 )
 
 
+def _resolve_targets(
+    hass: HomeAssistant, entity_ids: list[str]
+) -> Iterator[tuple[RointeDataUpdateCoordinator, RointeDevice]]:
+    """Yield (coordinator, device) for each targeted Rointe entity."""
+    entity_registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+    for entity_id in entity_ids:
+        entry = entity_registry.async_get(entity_id)
+        if not entry or entry.platform != DOMAIN or not entry.device_id:
+            _LOGGER.warning("%s is not a Rointe entity", entity_id)
+            continue
+        device_entry = device_registry.async_get(entry.device_id)
+        coordinator = hass.data.get(DOMAIN, {}).get(entry.config_entry_id)
+        if device_entry is None or not isinstance(
+            coordinator, RointeDataUpdateCoordinator
+        ):
+            _LOGGER.warning("%s is not linked to a loaded Rointe device", entity_id)
+            continue
+        # coordinator.devices only holds devices first seen in the last refresh.
+        devices = coordinator.device_manager.rointe_devices
+        device = next(
+            (
+                devices[rointe_id]
+                for domain, rointe_id in device_entry.identifiers
+                if domain == DOMAIN and rointe_id in devices
+            ),
+            None,
+        )
+        if device is None:
+            _LOGGER.warning("No Rointe device found for %s", entity_id)
+            continue
+        yield coordinator, device
+
+
+def _raise_on_failure(result: ApiResponse, action: str, device: RointeDevice) -> None:
+    """Raise if a write did not reach the device."""
+    if not result.success:
+        raise HomeAssistantError(
+            f"Failed to {action} on {device.name}: {result.error_message}"
+        )
+
+
 async def async_setup_services(hass: HomeAssistant) -> None:
     """Set up services for Rointe integration."""
 
@@ -59,134 +109,61 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         duration = call.data[ATTR_DURATION]
         temperature = call.data.get(ATTR_TEMPERATURE)
 
-        entity_registry = er.async_get(hass)
+        for coordinator, device in _resolve_targets(hass, entity_ids):
+            _LOGGER.info(
+                "Activating boost for %s: %d minutes, temp=%s",
+                device.name,
+                duration,
+                temperature,
+            )
 
-        for entity_id in entity_ids:
-            entry = entity_registry.async_get(entity_id)
-            if not entry:
-                _LOGGER.warning("Entity %s not found", entity_id)
-                continue
+            # Convert minutes to seconds
+            duration_seconds = duration * 60
 
-            # Find the coordinator for this device
-            for coordinator in hass.data.get(DOMAIN, {}).values():
-                if not isinstance(coordinator, RointeDataUpdateCoordinator):
-                    continue
+            result = await hass.async_add_executor_job(
+                _activate_boost,
+                coordinator.rointe_api,
+                device,
+                duration_seconds,
+                temperature,
+            )
+            _raise_on_failure(result, "activate boost", device)
 
-                # Extract device_id from entity unique_id
-                # Format is typically "rointe-{device_id}-climate" or similar
-                device_id = None
-                for did, device in coordinator.devices.items():
-                    if f"rointe-{did}" in (entry.unique_id or ""):
-                        device_id = did
-                        break
-
-                if device_id is None:
-                    continue
-
-                device = coordinator.devices.get(device_id)
-                if device is None:
-                    continue
-
-                _LOGGER.info(
-                    "Activating boost for %s: %d minutes, temp=%s",
-                    device.name,
-                    duration,
-                    temperature,
-                )
-
-                # Convert minutes to seconds
-                duration_seconds = duration * 60
-
-                await hass.async_add_executor_job(
-                    _activate_boost,
-                    coordinator.rointe_api,
-                    device,
-                    duration_seconds,
-                    temperature,
-                )
-
-                await coordinator.async_request_refresh()
-                break
+            await coordinator.async_request_refresh()
 
     async def async_deactivate_boost(call: ServiceCall) -> None:
         """Deactivate boost mode."""
         entity_ids = call.data[ATTR_ENTITY_ID]
 
-        entity_registry = er.async_get(hass)
+        for coordinator, device in _resolve_targets(hass, entity_ids):
+            _LOGGER.info("Deactivating boost for %s", device.name)
 
-        for entity_id in entity_ids:
-            entry = entity_registry.async_get(entity_id)
-            if not entry:
-                continue
+            result = await hass.async_add_executor_job(
+                _deactivate_boost,
+                coordinator.rointe_api,
+                device,
+            )
+            _raise_on_failure(result, "deactivate boost", device)
 
-            for coordinator in hass.data.get(DOMAIN, {}).values():
-                if not isinstance(coordinator, RointeDataUpdateCoordinator):
-                    continue
-
-                device_id = None
-                for did, device in coordinator.devices.items():
-                    if f"rointe-{did}" in (entry.unique_id or ""):
-                        device_id = did
-                        break
-
-                if device_id is None:
-                    continue
-
-                device = coordinator.devices.get(device_id)
-                if device is None:
-                    continue
-
-                _LOGGER.info("Deactivating boost for %s", device.name)
-
-                await hass.async_add_executor_job(
-                    _deactivate_boost,
-                    coordinator.rointe_api,
-                    device,
-                )
-
-                await coordinator.async_request_refresh()
-                break
+            await coordinator.async_request_refresh()
 
     async def async_set_schedule(call: ServiceCall) -> None:
         """Set the schedule."""
         entity_ids = call.data[ATTR_ENTITY_ID]
         schedule = call.data[ATTR_SCHEDULE]
 
-        entity_registry = er.async_get(hass)
+        for coordinator, device in _resolve_targets(hass, entity_ids):
+            _LOGGER.info("Setting schedule for %s", device.name)
 
-        for entity_id in entity_ids:
-            entry = entity_registry.async_get(entity_id)
-            if not entry:
-                continue
+            result = await hass.async_add_executor_job(
+                _set_schedule,
+                coordinator.rointe_api,
+                device,
+                schedule,
+            )
+            _raise_on_failure(result, "set schedule", device)
 
-            for coordinator in hass.data.get(DOMAIN, {}).values():
-                if not isinstance(coordinator, RointeDataUpdateCoordinator):
-                    continue
-
-                device_id = None
-                for did, device in coordinator.devices.items():
-                    if f"rointe-{did}" in (entry.unique_id or ""):
-                        device_id = did
-                        break
-
-                if device_id is None:
-                    continue
-
-                device = coordinator.devices.get(device_id)
-                if device is None:
-                    continue
-
-                _LOGGER.info("Setting schedule for %s", device.name)
-
-                await hass.async_add_executor_job(
-                    _set_schedule,
-                    coordinator.rointe_api,
-                    device,
-                    schedule,
-                )
-
-                await coordinator.async_request_refresh()
-                break
+            await coordinator.async_request_refresh()
 
     hass.services.async_register(
         DOMAIN,
@@ -210,8 +187,15 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     )
 
 
-def _activate_boost(api, device, duration_seconds: int, temperature: float | None) -> None:
+NEXA_ONLY = ApiResponse(False, None, "only supported on Nexa accounts")
+
+
+def _activate_boost(
+    api, device, duration_seconds: int, temperature: float | None
+) -> ApiResponse:
     """Activate boost mode via API."""
+    if not api.use_nexa_ws:
+        return NEXA_ONLY
     device_key = api._get_nexa_device_key(device)
 
     body: dict[str, Any] = {
@@ -222,12 +206,13 @@ def _activate_boost(api, device, duration_seconds: int, temperature: float | Non
     if temperature is not None:
         body["temp"] = temperature
 
-    if api.use_nexa_ws:
-        api._write_via_websocket(device_key, body)
+    return api._write_via_websocket(device_key, body)
 
 
-def _deactivate_boost(api, device) -> None:
+def _deactivate_boost(api, device) -> ApiResponse:
     """Deactivate boost mode via API."""
+    if not api.use_nexa_ws:
+        return NEXA_ONLY
     device_key = api._get_nexa_device_key(device)
 
     body = {
@@ -235,18 +220,17 @@ def _deactivate_boost(api, device) -> None:
         "boost_countdown": 0,
     }
 
-    if api.use_nexa_ws:
-        api._write_via_websocket(device_key, body)
+    return api._write_via_websocket(device_key, body)
 
 
-def _set_schedule(api, device, schedule: dict) -> None:
+def _set_schedule(api, device, schedule: dict) -> ApiResponse:
     """Set the schedule via API."""
-    device_key = api._get_nexa_device_key(device)
-
     # Validate schedule format
     validated_schedule = {}
     for day, hours in schedule.items():
         day_num = str(day)
+        if day_num not in ("0", "1", "2", "3", "4", "5", "6"):
+            raise ValueError(f"Invalid schedule day: {day}")
         if not isinstance(hours, str) or len(hours) != 24:
             raise ValueError(f"Schedule for day {day} must be a 24-character string")
         # Validate characters
@@ -255,5 +239,12 @@ def _set_schedule(api, device, schedule: dict) -> None:
                 raise ValueError(f"Invalid schedule character: {char}")
         validated_schedule[day_num] = hours.upper()
 
-    if api.use_nexa_ws:
-        api._write_via_websocket(device_key, {"schedule": validated_schedule})
+    if not api.use_nexa_ws:
+        return NEXA_ONLY
+    device_key = api._get_nexa_device_key(device)
+
+    # Write each day on its own path so days left out keep their schedule.
+    return api._write_via_websocket(
+        device_key,
+        {f"schedule/{day}": hours for day, hours in validated_schedule.items()},
+    )

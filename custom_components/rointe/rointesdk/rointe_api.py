@@ -1494,6 +1494,13 @@ class RointeAPI:
         if "power" in data:
             fields_to_write.append(("power", int(data["power"])))
 
+        # Other fields (switch and number settings, boost, schedule) are
+        # written as given; previously they were dropped while reporting success.
+        handled = {"temp", "comfort", "eco", "ice", "status", "mode", "power"}
+        fields_to_write.extend(
+            (key, value) for key, value in data.items() if key not in handled
+        )
+
         if not fields_to_write:
             return ApiResponse(True, None, None)
 
@@ -1524,6 +1531,8 @@ class RointeAPI:
                     self._force_nexa_reauth()
                     return self._write_via_websocket(device_id, data, _retry=False)
                 return ApiResponse(False, None, "Permission denied after re-auth")
+            if status != "ok":
+                return ApiResponse(False, None, f"Write of {field} failed: {status}")
             results[field] = status
 
         return ApiResponse(True, results, None)

@@ -14,6 +14,7 @@ from homeassistant.components.number import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -184,21 +185,34 @@ class RointeNumber(RointeRadiatorEntity, NumberEntity):
         )
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set the value."""
-        if self._radiator is None:
+        """Write the setting to the device."""
+        device = self._radiator
+        if device is None:
             return
 
-        await self.hass.async_add_executor_job(
-            self._set_value, self._radiator, value
-        )
-        await self.coordinator.async_request_refresh()
-
-    def _set_value(self, device: RointeDevice, value: float) -> None:
-        """Set the value via API."""
         api = self.coordinator.rointe_api
         field_name = self.entity_description.field_name
+        if not api.use_nexa_ws:
+            raise HomeAssistantError(
+                f"{self.name} can only be changed on Nexa accounts"
+            )
 
-        # For Nexa devices, use WebSocket
-        if api.use_nexa_ws:
-            device_key = api._get_nexa_device_key(device)
-            api._write_via_websocket(device_key, {field_name: value})
+        # Whole-degree limits are stored as integers.
+        current = device._data.get(field_name)
+        payload: float | int = (
+            int(value)
+            if value == int(value)
+            and isinstance(current, int)
+            and not isinstance(current, bool)
+            else value
+        )
+        result = await self.hass.async_add_executor_job(
+            api._write_via_websocket,
+            api._get_nexa_device_key(device),
+            {field_name: payload},
+        )
+        if not result.success:
+            raise HomeAssistantError(
+                f"Failed to set {self.name} on {device.name}: {result.error_message}"
+            )
+        await self.coordinator.async_request_refresh()
