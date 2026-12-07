@@ -6,6 +6,7 @@ from collections import namedtuple
 import json
 import logging
 import threading
+import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -43,6 +44,9 @@ ApiResponse = namedtuple("ApiResponse", ["success", "data", "error_message"])
 LOGGER = logging.getLogger(__name__)
 
 
+NEXA_DENIED_RETRY_SECONDS = 3600
+
+
 class RointeAPI:
     """Rointe API Communication. Handles low level calls to the API."""
 
@@ -66,6 +70,10 @@ class RointeAPI:
         self.firebase_app_key = FIREBASE_APP_KEY
         self.use_nexa_ws = False
         self._nexa_device_cache: Dict[str, Dict[str, Any]] = {}
+        # Paths the account may not read, e.g. a device still listed in the
+        # installation but no longer shared. Value is the monotonic time of
+        # the denial; reads are skipped for NEXA_DENIED_RETRY_SECONDS.
+        self._nexa_denied_paths: Dict[str, float] = {}
         self._nexa_zone_device_map: Dict[str, List[str]] = {}  # zone_id -> [device_serials]
         # (token_name, header_name) combo that last worked against the Nexa
         # installations endpoints; see _nexa_authenticated_get.
@@ -697,7 +705,7 @@ class RointeAPI:
                         result["firmware"] = firmware_data
                     return ApiResponse(True, result, None)
 
-            LOGGER.error("Nexa get_device websocket read failed for %s", device_id)
+            LOGGER.debug("Nexa get_device websocket read failed for %s", device_id)
             return ApiResponse(False, None, "WebSocket read failed")
 
         try:
@@ -1541,6 +1549,12 @@ class RointeAPI:
     def _read_via_websocket(self, path: str, _retry: bool = True) -> Any:
         """Read data from Firebase via WebSocket (Nexa)."""
 
+        denied_at = self._nexa_denied_paths.get(path)
+        if denied_at is not None:
+            if time.monotonic() - denied_at < NEXA_DENIED_RETRY_SECONDS:
+                return None
+            self._nexa_denied_paths.pop(path, None)
+
         if not self._ensure_valid_auth():
             return None
 
@@ -1574,7 +1588,8 @@ class RointeAPI:
                 LOGGER.info("Permission denied on read, forcing re-auth and retrying for %s", path)
                 self._force_nexa_reauth()
                 return self._read_via_websocket(path, _retry=False)
-            LOGGER.error("Permission denied on read after re-auth for %s", path)
+            LOGGER.debug("Permission denied on read after re-auth for %s", path)
+            self._nexa_denied_paths[path] = time.monotonic()
             return None
 
         return data
