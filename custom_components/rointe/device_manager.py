@@ -14,6 +14,7 @@ from .rointesdk.utils import get_product_by_type_version
 
 from homeassistant.components.climate import PRESET_COMFORT, PRESET_ECO, HVACMode
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -37,7 +38,9 @@ def determine_latest_firmware(
 
     product_type = device_data["data"].get("type", None)
     version = device_data["data"].get("product_version", None)
-    current_firmware = device_data["firmware"].get("firmware_version_device", None)
+    current_firmware = (device_data.get("firmware") or {}).get(
+        "firmware_version_device", None
+    )
 
     if not any((product_type, version, current_firmware)):
         LOGGER.warning(
@@ -57,8 +60,10 @@ def determine_latest_firmware(
         )
         return None
 
-    if product in fw_map and current_firmware in fw_map[product]:
-        return fw_map[product][current_firmware]
+    # Products missing from the firmware catalogue are mapped to None.
+    product_updates = fw_map.get(product) or {}
+    if current_firmware in product_updates:
+        return product_updates[current_firmware]
 
     # If no update path available return the current firmware string.
     return current_firmware
@@ -98,7 +103,8 @@ class RointeDeviceManager:
     async def update(self) -> dict[str, list[RointeDevice]]:
         """Retrieve the devices from the user's installation.
 
-        Returns a list of newly discovered devices.
+        Returns the newly discovered devices. Raises UpdateFailed if the
+        installation can't be read, so a failed first refresh is retried.
         """
 
         LOGGER.debug("Device manager updating")
@@ -110,12 +116,11 @@ class RointeDeviceManager:
         )
 
         if not installation_devices_response.success:
-            LOGGER.error(
-                "Unable to get zone devices. Error: %s",
-                installation_devices_response.error_message,
-            )
             self._fail_all_devices()
-            return {}
+            raise UpdateFailed(
+                "Unable to get zone devices. Error: "
+                f"{installation_devices_response.error_message}"
+            )
 
         user_device_ids: list[str] = installation_devices_response.data
         discovered_devices: dict[str, list[RointeDevice]] = {}
@@ -197,8 +202,15 @@ class RointeDeviceManager:
 
         LOGGER.debug("Processing data for device ID: %s", device_id)
 
-        if base_data_response.success:
-            base_data = base_data_response.data
+        base_data = base_data_response.data
+        error_message = base_data_response.error_message
+        has_data = base_data_response.success
+        if has_data and not (isinstance(base_data, dict) and base_data.get("data")):
+            # Firebase answers 200 with null for a device that no longer exists.
+            has_data = False
+            error_message = "No device data"
+
+        if has_data:
             self._failing_devices.discard(device_id)
         else:
             # Log once per outage; a device the account cannot read would
@@ -208,7 +220,7 @@ class RointeDeviceManager:
             log(
                 "Failed getting device status for %s. Error: %s",
                 device_id,
-                base_data_response.error_message,
+                error_message,
             )
 
             # Mark the device as unavailable on our existing devices cache.

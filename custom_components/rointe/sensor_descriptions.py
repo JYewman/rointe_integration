@@ -157,7 +157,8 @@ SENSOR_DESCRIPTIONS = [
         device_class=SensorDeviceClass.ENERGY,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda radiator: radiator.energy_data.kwh
+        # Rounded so float noise in the estimate doesn't look like a decrease.
+        value_fn=lambda radiator: round(radiator.energy_data.kwh, 3)
         if radiator.energy_data
         else None,
         last_reset_fn=lambda radiator: None,  # HA handles resets for total_increasing

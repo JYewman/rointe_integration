@@ -1,5 +1,27 @@
 # Changelog
 
+## v3.3.0 (2026-12-30)
+
+### Added
+- **Turn on / turn off support for climate entities** — `climate.turn_on`, `climate.turn_off` and `climate.toggle` now work, so voice assistants such as Alexa can switch heaters on and off. `climate.turn_on` sets the `heat` mode. (#20)
+- **Devices added later appear automatically** — a heater that is added to the installation, or that could not be read at startup, now gets its entities on a later refresh without reloading the integration.
+- **Nexa settings can be changed from Home Assistant** — switch and number entities now write to the device. (#16)
+
+### Fixed
+- **No entities after a failed startup** — if Rointe could not be reached during setup, the integration loaded with no entities until it was reloaded. Home Assistant now retries setup.
+- **One bad device no longer breaks every device** — a device with no data, no firmware details or no serial number, or a model missing from the firmware catalogue, no longer makes the whole refresh fail.
+- **Nexa presets now stay visible** — the active preset is worked out from the target temperature, because Nexa does not report it. In `heat` mode at the comfort temperature, the preset shows as `comfort`.
+- **Expired Nexa logins recover** — the integration now logs in again when Nexa rejects its token, at most once every 10 minutes, instead of repeatedly retrying the rejected one.
+- **Energy sensor warnings** — values are rounded to 3 decimals, which stops the "not strictly increasing" warning caused by tiny rounding differences.
+- **Rointe Connect requests time out** — a stalled connection can no longer block updates indefinitely.
+- **API type option applies immediately** — changing it now reloads the integration.
+- **Legionella sensor for water heaters** — it was never created because the wrong device type was checked.
+- **Boost and schedule services** — they now find the targeted heater and reach Nexa devices. (#16)
+- **Schedules use the device's time zone** instead of UTC. (#18)
+- **Window and boost entities** are created when the device supports them, not only when active at startup. (#19)
+- **Unreadable Nexa devices** no longer cause repeated logins and log errors. (#17)
+- **Firmware update entities** are no longer created for Nexa accounts, which have no firmware catalogue. (#15)
+
 ## v3.0.5 (2026-09-17)
 
 ### Fixed

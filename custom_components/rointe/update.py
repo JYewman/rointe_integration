@@ -28,10 +28,11 @@ async def async_setup_entry(
     coordinator: RointeDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
     # Nexa accounts have no firmware catalogue, so the entity would stay unknown.
-    async_add_entities(
-        RointeUpdateEntity(device, coordinator)
-        for device in coordinator.devices.values()
+    coordinator.async_add_device_entities(
+        async_add_entities,
+        lambda device: [RointeUpdateEntity(device, coordinator)]
         if device.latest_firmware_version is not None
+        else [],
     )
 
 

@@ -76,7 +76,6 @@ def _resolve_targets(
         ):
             _LOGGER.warning("%s is not linked to a loaded Rointe device", entity_id)
             continue
-        # coordinator.devices only holds devices first seen in the last refresh.
         devices = coordinator.device_manager.rointe_devices
         device = next(
             (

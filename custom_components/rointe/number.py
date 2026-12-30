@@ -125,15 +125,14 @@ async def async_setup_entry(
     """Set up Rointe number entities from a config entry."""
     coordinator: RointeDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    entities: list[RointeNumber] = []
-    for device_id, device in coordinator.devices.items():
-        for description in NUMBER_DESCRIPTIONS:
-            if description.available_fn(device):
-                entities.append(
-                    RointeNumber(device, coordinator, description)
-                )
-
-    async_add_entities(entities)
+    coordinator.async_add_device_entities(
+        async_add_entities,
+        lambda device: [
+            RointeNumber(device, coordinator, description)
+            for description in NUMBER_DESCRIPTIONS
+            if description.available_fn(device)
+        ],
+    )
 
 
 class RointeNumber(RointeRadiatorEntity, NumberEntity):

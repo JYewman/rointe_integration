@@ -67,7 +67,7 @@ def build_product_fw_map(product: RointeProduct, firmware_data: dict) -> Optiona
     if product.version not in root_node:
         return None
 
-    product_versions = root_node[product.version]["end_user"]
+    product_versions = root_node[product.version].get("end_user") or {}
 
     upgrade_map = {}
 

@@ -2,42 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Any
+from collections.abc import Callable, Iterable
+from datetime import timedelta
 
 from .rointesdk.device import RointeDevice
 
-from homeassistant.components.sensor import SensorEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import DOMAIN, LOGGER, PLATFORMS
+from .const import DOMAIN, LOGGER
 from .device_manager import RointeDeviceManager
 
 ROINTE_API_REFRESH_INTERVAL = timedelta(seconds=15)
-
-
-@dataclass
-class RointeSensorEntityDescriptionMixin:
-    """Define a description mixin for Rointe sensor entities."""
-
-    last_reset_fn: Callable[[RointeDevice], datetime | None]
-    name_fn: Callable[[RointeDevice], str]
-    value_fn: Callable[[RointeDevice], StateType]
-
-
-@dataclass
-class RointeSensorEntityDescription(
-    SensorEntityDescription, RointeSensorEntityDescriptionMixin
-):
-    """Define an object to describe Rointe sensor entities."""
 
 
 class RointeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, RointeDevice]]):
@@ -51,7 +31,6 @@ class RointeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, RointeDevice]]
     ) -> None:
         """Initialize Rointe data updater."""
         self.device_manager = device_manager
-        self.unregistered_keys: dict[str, dict[str, RointeDevice]] = {}
 
         super().__init__(
             hass,
@@ -60,8 +39,6 @@ class RointeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, RointeDevice]]
             name=DOMAIN,
             update_interval=ROINTE_API_REFRESH_INTERVAL,
         )
-
-        self.unregistered_keys = {platform: {} for platform in PLATFORMS}
 
     @property
     def devices(self) -> dict[str, RointeDevice]:
@@ -78,82 +55,40 @@ class RointeDataUpdateCoordinator(DataUpdateCoordinator[dict[str, RointeDevice]]
 
         new_devices = await self.device_manager.update()
 
-        for platform in PLATFORMS:
-            self.unregistered_keys[platform].update(
-                {
-                    device_id: device
-                    for device_id, device in new_devices.items()
-                    if device_id not in self.unregistered_keys[platform]
-                }
-            )
-
         for device in new_devices.values():
             device_update_info(self.hass, self.config_entry.entry_id, device)
 
-        return new_devices
+        return self.device_manager.rointe_devices
 
     @callback
-    def add_entities_for_seen_keys(
+    def async_add_device_entities(
         self,
         async_add_entities: AddEntitiesCallback,
-        entity_constructor_list: list[Any],
-        platform: str,
+        build_entities: Callable[[RointeDevice], Iterable[Entity]],
     ) -> None:
-        """Add entities for new devices, for a given platform.
+        """Add a platform's entities for current devices and any found later.
 
         Called from a platform's `async_setup_entry`.
         """
+        known_devices: set[str] = set()
 
-        discovered_devices: dict[str, RointeDevice] = self.data
+        @callback
+        def _add_new_devices() -> None:
+            new_devices = [
+                device
+                for device_id, device in self.devices.items()
+                if device_id not in known_devices
+            ]
+            if not new_devices:
+                return
 
-        if not discovered_devices:
-            return
+            known_devices.update(device.id for device in new_devices)
+            async_add_entities(
+                [entity for device in new_devices for entity in build_entities(device)]
+            )
 
-        new_entities: list = []
-
-        for device_id, device in discovered_devices.items():
-            if device_id in self.unregistered_keys[platform]:
-                new_entities.extend(
-                    [
-                        constructor(device, self)
-                        for constructor in entity_constructor_list
-                    ]
-                )
-
-                self.unregistered_keys[platform].pop(device_id)
-
-        if new_entities:
-            async_add_entities(new_entities)
-
-    @callback
-    def add_sensor_entities_for_seen_keys(
-        self,
-        async_add_entities: AddEntitiesCallback,
-        sensor_descriptions: list[RointeSensorEntityDescription],
-        sensor_constructor: type,
-    ) -> None:
-        """Add entities for new sensors from a list of entity descriptions."""
-
-        discovered_devices: dict[str, RointeDevice] = self.data
-
-        if not discovered_devices:
-            return
-
-        new_entities: list = []
-
-        for device_id, device in discovered_devices.items():
-            if device_id in self.unregistered_keys[Platform.SENSOR]:
-                new_entities.extend(
-                    [
-                        sensor_constructor(device, self, sensor_description)
-                        for sensor_description in sensor_descriptions
-                    ]
-                )
-
-                self.unregistered_keys[Platform.SENSOR].pop(device_id)
-
-        if new_entities:
-            async_add_entities(new_entities)
+        _add_new_devices()
+        self.config_entry.async_on_unload(self.async_add_listener(_add_new_devices))
 
 
 @callback

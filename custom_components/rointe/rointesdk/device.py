@@ -17,7 +17,7 @@ class RointeDevice:
 
     id: str
     name: str
-    serialnumber: str
+    serialnumber: Optional[str]
     type: str
 
     # This represents the model of a particular product. Not the FW version.
@@ -137,7 +137,7 @@ class RointeDevice:
         self.id = device_id
         self.type = device_info["data"]["type"]
         self.product_version = str.lower(device_info["data"]["product_version"])
-        self.serialnumber = device_info["serialnumber"]
+        self.serialnumber = device_info.get("serialnumber")
         self._data = device_info.get("data", {})
         self.update_data(device_info, energy_data, latest_fw, time_zone)
 
@@ -194,6 +194,17 @@ class RointeDevice:
         self.comfort_temp = float(data.get("comfort", self.temp))
         self.eco_temp = float(data.get("eco", self.temp))
         self.ice_temp = float(data.get("ice", self.temp))
+
+        # Nexa reports status "none" for every manual setpoint, so the active
+        # preset has to be recovered from the temperature.
+        is_nexa = isinstance(power_val, (int, float)) and not isinstance(
+            power_val, bool
+        )
+        if is_nexa and self.power and self.mode == "manual" and status == "none":
+            for preset in ("comfort", "eco", "ice"):
+                if preset in data and float(data[preset]) == self.temp:
+                    self.preset = preset
+                    break
 
         # User mode settings are only valid for V2 radiators.
         if self.product_version == "v2":

@@ -109,7 +109,7 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[RointeBinarySensorEntityDescription, ...] = (
         name="Legionella Protection Running",
         device_class=BinarySensorDeviceClass.RUNNING,
         value_fn=lambda device: device.legionella_status,
-        available_fn=lambda device: device.type == "water_heater",
+        available_fn=lambda device: device.type == "acs",
     ),
 )
 
@@ -122,15 +122,14 @@ async def async_setup_entry(
     """Set up Rointe binary sensors from a config entry."""
     coordinator: RointeDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    entities: list[RointeBinarySensor] = []
-    for device_id, device in coordinator.devices.items():
-        for description in BINARY_SENSOR_DESCRIPTIONS:
-            if (description.supported_fn or description.available_fn)(device):
-                entities.append(
-                    RointeBinarySensor(device, coordinator, description)
-                )
-
-    async_add_entities(entities)
+    coordinator.async_add_device_entities(
+        async_add_entities,
+        lambda device: [
+            RointeBinarySensor(device, coordinator, description)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+            if (description.supported_fn or description.available_fn)(device)
+        ],
+    )
 
 
 class RointeBinarySensor(RointeRadiatorEntity, BinarySensorEntity):

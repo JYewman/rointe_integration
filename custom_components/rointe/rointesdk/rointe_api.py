@@ -45,6 +45,8 @@ LOGGER = logging.getLogger(__name__)
 
 
 NEXA_DENIED_RETRY_SECONDS = 3600
+# Minimum time between logins triggered by rejected Nexa REST tokens.
+NEXA_RELOGIN_SECONDS = 600
 
 
 class RointeAPI:
@@ -78,6 +80,9 @@ class RointeAPI:
         # (token_name, header_name) combo that last worked against the Nexa
         # installations endpoints; see _nexa_authenticated_get.
         self._nexa_auth_combo: Optional[tuple[str, str]] = None
+        # Set once every token/header combo got a 401; cleared by a new login.
+        self._nexa_tokens_rejected = False
+        self._last_login_attempt = time.monotonic()
         self._nexa_device_zone_map: Dict[str, str] = {}  # device_serial -> zone_id
         self._nexa_installation_energy: Optional[Dict[str, Any]] = None  # cached stats
         self._nexa_energy_lock = threading.Lock()
@@ -159,6 +164,7 @@ class RointeAPI:
             return False
 
         LOGGER.debug("Performing full re-authentication")
+        self._last_login_attempt = time.monotonic()
         # Temporarily restore credentials for login
         self.username = self._stored_username
         self.password = self._stored_password
@@ -190,8 +196,20 @@ class RointeAPI:
         self.username = None
         self.password = None
 
+        self._nexa_tokens_rejected = False
         LOGGER.info("Re-authentication successful")
         return True
+
+    def _relogin_for_nexa(self) -> bool:
+        """Log in again after the Nexa REST API rejected the current tokens.
+
+        Refreshing the Firebase token doesn't renew the Nexa ones. Limited to
+        one attempt per NEXA_RELOGIN_SECONDS to stay clear of rate limiting.
+        """
+
+        if time.monotonic() - self._last_login_attempt < NEXA_RELOGIN_SECONDS:
+            return False
+        return self._re_authenticate()
 
     def _refresh_token(self) -> bool:
         """Refreshes authentication."""
@@ -403,6 +421,7 @@ class RointeAPI:
             response = requests.post(
                 f"{AUTH_HOST}{AUTH_ACCT_INFO_URL}?key={self.firebase_app_key}",
                 data=payload,
+                timeout=AUTH_TIMEOUT_SECONDS,
             )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
@@ -548,7 +567,9 @@ class RointeAPI:
         url = f"{self.firebase_base_url}{FIREBASE_INSTALLATIONS_PATH}"
 
         try:
-            response = requests.get(url, params=args)
+            response = requests.get(
+                url, params=args, timeout=AUTH_TIMEOUT_SECONDS
+            )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
 
@@ -590,6 +611,7 @@ class RointeAPI:
             response = requests.get(
                 url,
                 params=args,
+                timeout=AUTH_TIMEOUT_SECONDS,
             )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
@@ -629,7 +651,9 @@ class RointeAPI:
         url = f"{self.firebase_base_url}{FIREBASE_INSTALLATIONS_PATH}"
 
         try:
-            response = requests.get(url, params=args)
+            response = requests.get(
+                url, params=args, timeout=AUTH_TIMEOUT_SECONDS
+            )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
 
@@ -715,6 +739,7 @@ class RointeAPI:
                     FIREBASE_DEVICES_PATH_BY_ID.format(device_id),
                 ),
                 params=args,
+                timeout=AUTH_TIMEOUT_SECONDS,
             )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
@@ -793,7 +818,9 @@ class RointeAPI:
         )
 
         try:
-            response = requests.get(url, params=args)
+            response = requests.get(
+                url, params=args, timeout=AUTH_TIMEOUT_SECONDS
+            )
         except RequestException as e:
             return ApiResponse(False, None, f"Network error {e}")
 
@@ -1017,6 +1044,7 @@ class RointeAPI:
                 url,
                 params=params,
                 json=body,
+                timeout=AUTH_TIMEOUT_SECONDS,
             )
         except RequestException as e:
             return ApiResponse(False, None, f"Communications error {e}")
@@ -1039,8 +1067,13 @@ class RointeAPI:
         than 401. Re-probing all combinations on every coordinator refresh (every
         ROINTE_API_REFRESH_INTERVAL) triggers the API's rate limiting, observed as
         HTTP 418, so once a combination returns 200 it is cached on the instance
-        and reused directly. A fresh 401 with the cached combo forces re-probing.
+        and reused directly. A fresh 401 with the cached combo triggers a new
+        login, then re-probing. If every combination is rejected, no more
+        requests are sent until a new login succeeds.
         """
+
+        if self._nexa_tokens_rejected and not self._relogin_for_nexa():
+            return None, "Nexa API rejected all tokens"
 
         tokens_to_try = []
         if self.nexa_token:
@@ -1081,6 +1114,9 @@ class RointeAPI:
                     return None, f"Network error {e}"
                 if response.status_code != 401:
                     return response, None
+                # The token has probably expired - retry with a fresh one.
+                if self._relogin_for_nexa():
+                    return self._nexa_authenticated_get(url)
                 # Cached combo is no longer accepted - re-probe below.
                 self._nexa_auth_combo = None
 
@@ -1112,7 +1148,11 @@ class RointeAPI:
                     header_name,
                 )
 
-        return None, "No response from Nexa API"
+        if self._relogin_for_nexa():
+            return self._nexa_authenticated_get(url)
+
+        self._nexa_tokens_rejected = True
+        return None, "Nexa API rejected all tokens"
 
     def _get_installations_nexa(self) -> ApiResponse:
         """Retrieve installations from Nexa API."""

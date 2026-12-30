@@ -48,9 +48,8 @@ async def async_setup_entry(
     """Set up the radiator climate entity from the config entry."""
     coordinator: RointeDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    # Register the Entity classes and platform on the coordinator.
-    coordinator.add_entities_for_seen_keys(
-        async_add_entities, [RointeHaClimate], "climate"
+    coordinator.async_add_device_entities(
+        async_add_entities, lambda device: [RointeHaClimate(device, coordinator)]
     )
 
 
@@ -60,7 +59,10 @@ class RointeHaClimate(RointeRadiatorEntity, ClimateEntity):
     _attr_icon = "mdi:radiator"
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = (
-        ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
+        ClimateEntityFeature.TARGET_TEMPERATURE
+        | ClimateEntityFeature.PRESET_MODE
+        | ClimateEntityFeature.TURN_ON
+        | ClimateEntityFeature.TURN_OFF
     )
     _attr_target_temperature_step = RADIATOR_TEMP_STEP
     _attr_hvac_modes = AVAILABLE_HVAC_MODES
