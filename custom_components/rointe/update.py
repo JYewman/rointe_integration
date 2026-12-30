@@ -27,11 +27,11 @@ async def async_setup_entry(
     """Set up the radiator sensors from the config entry."""
     coordinator: RointeDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    # Register the Entity classes and platform on the coordinator.
-    coordinator.add_entities_for_seen_keys(
-        async_add_entities,
-        [RointeUpdateEntity],
-        "update",
+    # Nexa accounts have no firmware catalogue, so the entity would stay unknown.
+    async_add_entities(
+        RointeUpdateEntity(device, coordinator)
+        for device in coordinator.devices.values()
+        if device.latest_firmware_version is not None
     )
 
 
