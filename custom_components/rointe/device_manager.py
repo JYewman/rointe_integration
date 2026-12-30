@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
 
 from .rointesdk.device import RointeDevice, ScheduleMode
@@ -14,6 +14,7 @@ from .rointesdk.utils import get_product_by_type_version
 
 from homeassistant.components.climate import PRESET_COMFORT, PRESET_ECO, HVACMode
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .const import (
     LOGGER,
@@ -227,7 +228,17 @@ class RointeDeviceManager:
         else:
             latest_fw = None
 
-        return self._add_or_update_device(base_data, energy_data, device_id, latest_fw)
+        # Device payloads name the zone their schedule runs in (an IANA key).
+        zone_name = (base_data.get("data") or {}).get("utczone")
+        time_zone = (
+            await dt_util.async_get_time_zone(zone_name)
+            if isinstance(zone_name, str) and zone_name
+            else None
+        )
+
+        return self._add_or_update_device(
+            base_data, energy_data, device_id, latest_fw, time_zone
+        )
 
     def _add_or_update_device(
         self,
@@ -235,6 +246,7 @@ class RointeDeviceManager:
         energy_stats: EnergyConsumptionData,
         device_id: str,
         latest_fw: str | None,
+        time_zone: tzinfo | None,
     ) -> RointeDevice:
         """Process a device from the API and add or update it.
 
@@ -255,7 +267,7 @@ class RointeDeviceManager:
                 LOGGER.debug("Restoring device %s", target_device.name)
                 target_device.hass_available = True
 
-            target_device.update_data(device_data, energy_stats, latest_fw)
+            target_device.update_data(device_data, energy_stats, latest_fw, time_zone)
 
             LOGGER.debug(
                 "Updating existing device [%s]",
@@ -287,6 +299,7 @@ class RointeDeviceManager:
             device_id=device_id,
             energy_data=energy_stats,
             latest_fw=latest_fw,
+            time_zone=time_zone,
         )
 
     async def send_command(
