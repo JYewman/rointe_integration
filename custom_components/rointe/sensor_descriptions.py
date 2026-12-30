@@ -41,6 +41,8 @@ class RointeSensorEntityDescription(
     """Define an object to describe Rointe sensor entities."""
 
     available_fn: Callable[[RointeDevice], bool] = lambda _: True
+    # Whether to create the entity at all; defaults to available_fn.
+    supported_fn: Callable[[RointeDevice], bool] | None = None
     attributes_fn: Callable[[RointeDevice], dict[str, Any]] | None = None
 
 
@@ -220,7 +222,7 @@ SENSOR_DESCRIPTIONS = [
         state_class=SensorStateClass.MEASUREMENT,
         value_fn=lambda radiator: radiator.boost_countdown if radiator.boost_active else 0,
         last_reset_fn=lambda radiator: None,
-        available_fn=lambda radiator: radiator.boost_active,
+        supported_fn=lambda radiator: radiator.reports("boost_active"),
     ),
     # Timer countdown
     RointeSensorEntityDescription(

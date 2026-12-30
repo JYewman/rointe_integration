@@ -29,8 +29,7 @@ async def async_setup_entry(
     entities: list[RointeSensor] = []
     for device_id, device in coordinator.devices.items():
         for description in SENSOR_DESCRIPTIONS:
-            # Check if this sensor is available for this device
-            if description.available_fn(device):
+            if (description.supported_fn or description.available_fn)(device):
                 entities.append(
                     RointeSensor(device, coordinator, description)
                 )

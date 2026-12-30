@@ -34,6 +34,8 @@ class RointeBinarySensorEntityDescription(
     """Describes a Rointe binary sensor entity."""
 
     available_fn: Callable[[RointeDevice], bool] = lambda _: True
+    # Whether to create the entity at all; defaults to available_fn.
+    supported_fn: Callable[[RointeDevice], bool] | None = None
 
 
 BINARY_SENSOR_DESCRIPTIONS: tuple[RointeBinarySensorEntityDescription, ...] = (
@@ -41,14 +43,17 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[RointeBinarySensorEntityDescription, ...] = (
         key="window_open",
         name="Window Open",
         device_class=BinarySensorDeviceClass.WINDOW,
-        value_fn=lambda device: device.windows_open_status,
-        available_fn=lambda device: device.windows_open_mode,
+        # Closed while detection is off; the status field can be stale then.
+        value_fn=lambda device: device.windows_open_mode
+        and device.windows_open_status,
+        supported_fn=lambda device: device.reports("windows_open_mode"),
     ),
     RointeBinarySensorEntityDescription(
         key="boost_active",
         name="Boost Active",
         device_class=BinarySensorDeviceClass.RUNNING,
         value_fn=lambda device: device.boost_active,
+        supported_fn=lambda device: device.reports("boost_active"),
     ),
     RointeBinarySensorEntityDescription(
         key="timer_active",
@@ -120,7 +125,7 @@ async def async_setup_entry(
     entities: list[RointeBinarySensor] = []
     for device_id, device in coordinator.devices.items():
         for description in BINARY_SENSOR_DESCRIPTIONS:
-            if description.available_fn(device):
+            if (description.supported_fn or description.available_fn)(device):
                 entities.append(
                     RointeBinarySensor(device, coordinator, description)
                 )
