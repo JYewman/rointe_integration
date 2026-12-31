@@ -222,13 +222,15 @@ def _deactivate_boost(api, device) -> ApiResponse:
     return api._write_via_websocket(device_key, body)
 
 
-def _set_schedule(api, device, schedule: dict) -> ApiResponse:
-    """Set the schedule via API."""
-    # Validate schedule format
+SCHEDULE_DAYS = ("0", "1", "2", "3", "4", "5", "6")
+
+
+def _validate_schedule(schedule: dict) -> dict[str, str]:
+    """Return the schedule keyed by day "0".."6", raising if it is invalid."""
     validated_schedule = {}
     for day, hours in schedule.items():
         day_num = str(day)
-        if day_num not in ("0", "1", "2", "3", "4", "5", "6"):
+        if day_num not in SCHEDULE_DAYS:
             raise ValueError(f"Invalid schedule day: {day}")
         if not isinstance(hours, str) or len(hours) != 24:
             raise ValueError(f"Schedule for day {day} must be a 24-character string")
@@ -237,13 +239,39 @@ def _set_schedule(api, device, schedule: dict) -> ApiResponse:
             if char not in ("C", "E", "O"):
                 raise ValueError(f"Invalid schedule character: {char}")
         validated_schedule[day_num] = hours.upper()
+    return validated_schedule
+
+
+def _set_schedule(api, device, schedule: dict) -> ApiResponse:
+    """Set the schedule via API."""
+    validated_schedule = _validate_schedule(schedule)
 
     if not api.use_nexa_ws:
         return NEXA_ONLY
     device_key = api._get_nexa_device_key(device)
 
-    # Write each day on its own path so days left out keep their schedule.
+    # The radiator ignores writes to single days and only applies the schedule
+    # when the whole week is written, as the Rointe app does. Merge the given
+    # days into the current week, read now rather than from the last poll so a
+    # recent change made in the app is kept.
+    week = validated_schedule
+    if len(week) < len(SCHEDULE_DAYS):
+        current = api._read_via_websocket(f"/devices/{device_key}/data/schedule")
+        if isinstance(current, list):
+            current = {str(day): hours for day, hours in enumerate(current)}
+        try:
+            current = _validate_schedule(current) if isinstance(current, dict) else {}
+        except ValueError:
+            current = {}
+        if any(day not in current for day in SCHEDULE_DAYS):
+            return ApiResponse(
+                False,
+                None,
+                "could not read the current weekly schedule, "
+                "so all seven days (0-6) must be given",
+            )
+        week = {**current, **validated_schedule}
+
     return api._write_via_websocket(
-        device_key,
-        {f"schedule/{day}": hours for day, hours in validated_schedule.items()},
+        device_key, {"schedule": [week[day] for day in SCHEDULE_DAYS]}
     )
